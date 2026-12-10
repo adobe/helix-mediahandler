@@ -33,6 +33,20 @@ const mediaHandler = new MediaHandler({
 });
 ```
 
+## SSRF protection
+
+Since source urls are usually user controlled, `MediaHandler` only fetches `http:` and `https:`
+urls whose hostname exclusively resolves to public addresses. Requests to hosts resolving to
+private, loopback, link-local, unique-local or otherwise reserved addresses (IPv4 and IPv6), and
+to unresolvable hosts, are rejected (`getBlob()` returns `null`). Redirects are followed manually
+(max. 10) and each target is checked before it is requested.
+
+- `allowInternalHosts: true` disables the internal host check (for tests/development only).
+- `hostFilter: async (url) => boolean` adds a custom policy, invoked before every request.
+
+Note: the hostname is resolved separately from the actual connection, so DNS rebinding is not
+fully prevented.
+
 # API Reference
 
 see [API Documentation](./docs/README.md)

@@ -18,6 +18,7 @@ import {
   AbortError, context, keepAlive, timeoutSignal,
 } from '@adobe/fetch';
 import wrapFetch from 'fetch-retry';
+import { fetchWithHostCheck, ERR_HOST_REJECTED } from '@adobe/helix-shared-net';
 import mime from 'mime';
 import sizeOf from 'image-size';
 import { Parser } from './mp4/Parser.js';
@@ -90,6 +91,12 @@ export default class MediaHandler {
 
       // authentication header for sources
       _auth: opts.auth || null,
+
+      // allow fetching from internal hosts (private, loopback, link-local, etc.)
+      _allowInternalHosts: opts.allowInternalHosts === true,
+
+      // additional host filter
+      _hostFilter: opts.hostFilter,
 
       // resource name prefix
       _namePrefix: opts.namePrefix || '',
@@ -316,6 +323,29 @@ export default class MediaHandler {
   }
 
   /**
+   * Fetches the given uri, following redirects manually and verifying each host before
+   * sending a request to it.
+   *
+   * @param {string} uri the uri to fetch
+   * @param {object} opts fetch options
+   * @param {Function} fetchFn fetch function
+   * @param {number} c request counter for logging
+   * @returns {Promise<Response>} the response
+   */
+  async #fetchChecked(uri, opts, fetchFn, c) {
+    const headers = { ...opts.headers };
+    const auth = this._auth(new URL(uri));
+    if (auth) {
+      headers.authorization = auth;
+    }
+    return fetchWithHostCheck(fetchFn, uri, { ...opts, headers }, {
+      allowInternalHosts: this._allowInternalHosts,
+      hostFilter: this._hostFilter,
+      onRedirect: (from, to) => this.log.debug(`[${c}] redirected ${from.href} -> ${to.href}`),
+    });
+  }
+
+  /**
    * Fetches the header (8192 bytes) of the resource assuming the server supports range requests.
    *
    * @param {string} uri Resource URI
@@ -350,11 +380,7 @@ export default class MediaHandler {
       },
     };
     try {
-      const auth = this._auth(new URL(uri));
-      if (auth) {
-        opts.headers.authorization = auth;
-      }
-      res = await this.fetchRetry(uri, opts);
+      res = await this.#fetchChecked(uri, opts, this.fetchRetry, c);
     } catch (e) {
       log.info(`[${c}] Failed to fetch header of ${uri}: ${e.message}`);
       return null;
@@ -362,9 +388,6 @@ export default class MediaHandler {
       opts.signal.clear();
     }
 
-    if (res.redirected) {
-      log.debug(`[${c}] redirected ${uri} -> ${res.url}`);
-    }
     const body = await res.buffer();
     log.debug(`[${c}]`, {
       statusCode: res.status,
@@ -722,11 +745,16 @@ export default class MediaHandler {
         accept: 'image/jpeg,image/jpg,image/png,image/gif,video/mp4,application/xml,image/x-icon,image/avif,image/webp,*/*;q=0.8',
       },
     };
-    const auth = this._auth(new URL(blob.originalUri));
-    if (auth) {
-      opts.headers.authorization = auth;
+    let source;
+    try {
+      source = await this.#fetchChecked(blob.originalUri, opts, this.fetch, c);
+    } catch (e) {
+      if (e.code !== ERR_HOST_REJECTED) {
+        throw e;
+      }
+      log.info(`[${c}] Download failed: ${e.message}`);
+      return false;
     }
-    const source = await this.fetch(blob.originalUri, opts);
     if (!source.ok) {
       log.info(`[${c}] Download failed: ${source.status}`);
       return false;
