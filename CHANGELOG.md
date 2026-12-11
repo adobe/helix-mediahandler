@@ -1,3 +1,17 @@
+# [5.0.0](https://github.com/adobe/helix-mediahandler/compare/v4.1.7...v5.0.0) (2026-12-11)
+
+
+* feat!: block fetches to internal hosts (SSRF protection) ([#474](https://github.com/adobe/helix-mediahandler/issues/474)) ([77241f4](https://github.com/adobe/helix-mediahandler/commit/77241f4db345b83d8b3fb94ef49aecac4bd2c821))
+
+
+### BREAKING CHANGES
+
+* requests to private, loopback, link-local, unique-local
+or unresolvable hosts are now rejected by default. Use
+`allowInternalHosts: true` to restore the previous behaviour.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+
 ## [4.1.7](https://github.com/adobe/helix-mediahandler/compare/v4.1.6...v4.1.7) (2026-11-24)
 
 
