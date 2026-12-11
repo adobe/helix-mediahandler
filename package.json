@@ -25,6 +25,7 @@
   "homepage": "https://github.com/adobe/helix-mediahandler#readme",
   "dependencies": {
     "@adobe/fetch": "^4.1.10",
+    "@adobe/helix-shared-net": "^1.0.0",
     "@adobe/helix-shared-storage": "^4.0.0",
     "fetch-retry": "6.0.0",
     "image-size": "2.1.0",

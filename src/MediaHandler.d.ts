@@ -295,6 +295,23 @@ export declare interface MediaHandlerOptions {
   auth?: string | AuthHeaderProvider,
 
   /**
+   * Allows fetching sources from internal hosts. By default, only `http:` and `https:` urls are
+   * fetched whose hostname exclusively resolves to public unicast addresses, i.e. hosts resolving
+   * to private, loopback, link-local, unique-local, unspecified, etc. addresses (IPv4 and IPv6)
+   * or that cannot be resolved are rejected. The check is performed before every request,
+   * including each redirect hop. Only enable this for tests or development.
+   * @default false
+   */
+  allowInternalHosts?: boolean,
+
+  /**
+   * Additional host filter, invoked with the url before every request (including each redirect
+   * hop). If it returns `false`, the request is not sent. This is applied in addition to the
+   * built-in internal host check (see `allowInternalHosts`).
+   */
+  hostFilter?: (url: URL) => boolean | Promise<boolean>,
+
+  /**
    * Size of the upload buffer to calculate image size if missing.
    * @default 5mb
    */

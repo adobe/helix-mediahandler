@@ -10,6 +10,8 @@
  * governing permissions and limitations under the License.
  */
 import assert from 'node:assert';
+import dns from 'node:dns';
+import net from 'node:net';
 import nock from 'nock';
 import { S3Client } from '@aws-sdk/client-s3';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
@@ -121,4 +123,31 @@ export function buildTestStorageBucket({
     backend: new MirroringBackend({ primary: s3Backend, secondaries: [r2Backend], log }),
     log,
   });
+}
+
+/**
+ * Replaces `dns.promises.lookup` with a stub that resolves hostnames from the given map.
+ * IP literals resolve to themselves, unknown hostnames resolve to a public address.
+ * A map value of `null` simulates an unresolvable host.
+ *
+ * @param {Record<string, string|string[]|null>} [hosts] hostname to address(es) map
+ * @returns {Function} function that restores the original lookup
+ */
+export function stubDnsLookup(hosts = {}) {
+  const { lookup } = dns.promises;
+  dns.promises.lookup = async (hostname) => {
+    let addresses = hostname in hosts ? hosts[hostname] : '93.184.215.14';
+    if (net.isIP(hostname)) {
+      addresses = hostname;
+    }
+    if (addresses === null) {
+      const e = new Error(`getaddrinfo ENOTFOUND ${hostname}`);
+      e.code = 'ENOTFOUND';
+      throw e;
+    }
+    return [addresses].flat().map((address) => ({ address, family: net.isIP(address) }));
+  };
+  return () => {
+    dns.promises.lookup = lookup;
+  };
 }

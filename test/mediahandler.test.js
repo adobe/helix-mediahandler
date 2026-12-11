@@ -19,7 +19,7 @@ import { Scope } from 'nock/lib/scope.js';
 import assert from 'assert';
 import MediaHandler from '../src/MediaHandler.js';
 import pkgJson from '../src/package.cjs';
-import { Nock, buildTestStorageBucket } from './utils.js';
+import { Nock, buildTestStorageBucket, stubDnsLookup } from './utils.js';
 import { maxSizeMediaFilter, SizeTooLargeException } from '../src/index.js';
 
 const { version } = pkgJson;
@@ -93,12 +93,141 @@ Scope.prototype.putObject = function putObject(expectedMeta, sha = '18bb2f0e55ff
 
 describe('MediaHandler', () => {
   let nock;
+  let restoreDns;
   beforeEach(() => {
     nock = new Nock().env();
+    restoreDns = stubDnsLookup({
+      localhost: ['127.0.0.1', '::1'],
+      'internal.example.com': '10.1.2.3',
+      'mixed.example.com': ['93.184.215.14', '192.168.0.1'],
+      'empty.example.com': [],
+      'unknown.example.com': null,
+    });
   });
 
   afterEach(() => {
+    restoreDns();
     nock.done();
+  });
+
+  describe('internal hosts', () => {
+    [
+      'http://10.0.0.1/image.png',
+      'http://localhost/image.png',
+      'http://[::1]/image.png',
+      'http://[::ffff:127.0.0.1]/image.png',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://0.0.0.0/image.png',
+      'https://internal.example.com/image.png',
+      'https://mixed.example.com/image.png',
+      'https://empty.example.com/image.png',
+      'https://unknown.example.com/image.png',
+      'ftp://www.example.com/image.png',
+    ].forEach((uri) => {
+      it(`rejects fetching ${uri}`, async () => {
+        // register scope so that any request would be recorded as unmatched
+        nock(new URL(uri).origin.replace('ftp:', 'https:'));
+        const handler = new MediaHandler(DEFAULT_OPTS);
+        assert.strictEqual(await handler.getBlob(uri), null);
+      });
+    });
+
+    it('rejects redirect from public to internal host', async () => {
+      nock('https://www.example.com')
+        .get('/image.png')
+        .reply(302, '', { location: 'http://169.254.169.254/latest/meta-data/' });
+      nock('http://169.254.169.254');
+      const handler = new MediaHandler(DEFAULT_OPTS);
+      assert.strictEqual(await handler.getBlob('https://www.example.com/image.png'), null);
+    });
+
+    it('rejects redirect to non http protocol', async () => {
+      nock('https://www.example.com')
+        .get('/image.png')
+        .reply(302, '', { location: 'file:///etc/passwd' });
+      const handler = new MediaHandler(DEFAULT_OPTS);
+      assert.strictEqual(await handler.getBlob('https://www.example.com/image.png'), null);
+    });
+
+    it('rejects too many redirects', async () => {
+      nock('https://www.example.com')
+        .get('/image.png')
+        .times(11)
+        .reply(302, '', { location: '/image.png' });
+      const handler = new MediaHandler(DEFAULT_OPTS);
+      assert.strictEqual(await handler.getBlob('https://www.example.com/image.png'), null);
+    });
+
+    it('handles redirect without location', async () => {
+      nock('https://www.example.com')
+        .get('/image.png')
+        .reply(302);
+      const handler = new MediaHandler(DEFAULT_OPTS);
+      assert.strictEqual(await handler.getBlob('https://www.example.com/image.png'), null);
+    });
+
+    it('drops authorization header on cross-origin redirect', async () => {
+      nock('https://www.example.com')
+        .get('/image.png')
+        .matchHeader('authorization', 'Bearer secret')
+        .reply(302, '', { location: '/moved.png' })
+        .get('/moved.png')
+        .matchHeader('authorization', 'Bearer secret')
+        .reply(302, '', { location: 'https://www.foo.com/image.png' });
+      nock('https://www.foo.com')
+        .get('/image.png')
+        .reply(function reply() {
+          assert.strictEqual(this.req.headers.authorization, undefined);
+          return [404];
+        });
+      const handler = new MediaHandler({ ...DEFAULT_OPTS, auth: 'Bearer secret' });
+      assert.strictEqual(await handler.getBlob('https://www.example.com/image.png'), null);
+    });
+
+    it('allows internal hosts with allowInternalHosts option', async () => {
+      nock('http://localhost')
+        .get('/image.png')
+        .reply(404);
+      const handler = new MediaHandler({ ...DEFAULT_OPTS, allowInternalHosts: true });
+      assert.strictEqual(await handler.getBlob('http://localhost/image.png'), null);
+    });
+
+    it('rejects non http protocol with allowInternalHosts option', async () => {
+      const handler = new MediaHandler({ ...DEFAULT_OPTS, allowInternalHosts: true });
+      assert.strictEqual(await handler.getBlob('file:///etc/passwd'), null);
+    });
+
+    it('rejects host via hostFilter', async () => {
+      nock('https://www.example.com');
+      const urls = [];
+      const handler = new MediaHandler({
+        ...DEFAULT_OPTS,
+        hostFilter: async (url) => {
+          urls.push(url.href);
+          return false;
+        },
+      });
+      assert.strictEqual(await handler.getBlob('https://www.example.com/image.png'), null);
+      assert.deepStrictEqual(urls, ['https://www.example.com/image.png']);
+    });
+
+    it('upload rejects blob with internal source', async () => {
+      nock('http://10.0.0.1');
+      const handler = new MediaHandler(DEFAULT_OPTS);
+      const blob = handler.createMediaResource(Buffer.from('hello'), 100, 'image/png', 'http://10.0.0.1/image.png');
+      blob.originalUri = 'http://10.0.0.1/image.png';
+      assert.strictEqual(await handler.upload(blob), false);
+    });
+
+    it('upload propagates network errors', async () => {
+      nock('https://www.example.com')
+        .get('/image.png')
+        .replyWithError('kaputt');
+      const handler = new MediaHandler(DEFAULT_OPTS);
+      const blob = handler.createMediaResource(Buffer.from('hello'), 100, 'image/png', 'https://www.example.com/image.png');
+      blob.originalUri = 'https://www.example.com/image.png';
+      await assert.rejects(handler.upload(blob), /kaputt/);
+    });
   });
 
   ['owner', 'repo', 'ref', 'contentBusId', 'storageBucket'].forEach((prop) => {
