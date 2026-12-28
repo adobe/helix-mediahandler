@@ -1056,6 +1056,101 @@ describe('MediaHandler', () => {
     assert.strictEqual(blob, null);
   });
 
+  describe('ASCII source metadata', () => {
+    const raw = 'https://www.example.com/español ® 😃.png?encoded=%C3%B1';
+    const encoded = 'https://www.example.com/espa%C3%B1ol%20%C2%AE%20%F0%9F%98%83.png?encoded=%C3%B1';
+    const smallHash = '14194ad0b7e2f6d345e3e8070ea9976b588a7d3bc';
+    const metadata = {
+      agent: 'blob-test',
+      alg: '8k',
+      width: '58',
+      height: '74',
+    };
+
+    function handler() {
+      return new MediaHandler({
+        ...DEFAULT_OPTS,
+        blobAgent: 'blob-test',
+        storageBucket: buildTestStorageBucket({ disableR2: true }),
+      });
+    }
+
+    [
+      [raw, encoded],
+      [encoded, encoded],
+      ['/imágenes/logo ®.png', '/im%C3%A1genes/logo%20%C2%AE.png'],
+      ['', ''],
+    ].forEach(([source, expected]) => {
+      it(`uploads source metadata for ${source || 'an empty source'}`, async () => {
+        const h = handler();
+        const data = await fse.readFile(TEST_SMALL_IMAGE);
+        const blob = h.createMediaResource(data, data.length, 'image/png', source);
+        nock('https://helix-media-bus.s3.us-east-1.amazonaws.com')
+          .putObject({ ...metadata, src: expected }, smallHash);
+
+        assert.strictEqual(await h.upload(blob), true);
+        assert.strictEqual(blob.meta.src, source);
+      });
+    });
+
+    it('does not add source metadata when the source is missing', async () => {
+      const h = handler();
+      const data = await fse.readFile(TEST_SMALL_IMAGE);
+      const blob = h.createMediaResource(data, data.length, 'image/png');
+      delete blob.meta.src;
+      nock('https://helix-media-bus.s3.us-east-1.amazonaws.com')
+        .putObject(metadata, smallHash);
+
+      assert.strictEqual(await h.upload(blob), true);
+    });
+
+    it('uploads Unicode source metadata from a stream', async () => {
+      const h = handler();
+      const blob = await h.createMediaResourceFromStream(fse.createReadStream(TEST_SMALL_IMAGE), 613, 'image/png', raw);
+      nock('https://helix-media-bus.s3.us-east-1.amazonaws.com')
+        .putObject({ ...metadata, src: encoded }, smallHash);
+
+      assert.strictEqual(await h.upload(blob), true);
+    });
+
+    [undefined, '/página ®.md'].forEach((source) => {
+      it(`uploads fetched media with ${source ? 'overridden' : 'original'} source metadata`, async () => {
+        const h = handler();
+        const data = await fse.readFile(TEST_SMALL_IMAGE);
+        nock('https://www.example.com')
+          .get(new URL(encoded).pathname + new URL(encoded).search)
+          .reply(200, data, { 'content-type': 'image/png' });
+        nock('https://helix-media-bus.s3.us-east-1.amazonaws.com')
+          .head(`/foo-id/${smallHash}`)
+          .reply(404)
+          .putObject({
+            ...metadata,
+            src: source ? '/p%C3%A1gina%20%C2%AE.md' : encoded,
+          }, smallHash);
+
+        const blob = await h.getBlob(raw, source);
+        assert.ok(blob?.uploaded);
+      });
+    });
+
+    it('encodes source metadata when updating an existing blob', async () => {
+      const h = handler();
+      const data = await fse.readFile(TEST_SMALL_IMAGE);
+      const blob = h.createMediaResource(data, data.length, 'image/png', raw);
+      nock('https://helix-media-bus.s3.us-east-1.amazonaws.com')
+        .put(`/foo-id/${smallHash}?x-id=CopyObject`)
+        .reply(function reply() {
+          assert.deepStrictEqual(extractMeta(this.req.headers), { ...metadata, src: encoded });
+          return [200, new xml2js.Builder().buildObject({
+            CopyObjectResult: { LastModified: '2021-05-05T08:37:23.000Z', ETag: '"test"' },
+          })];
+        });
+
+      await h.putMetaData(blob);
+      assert.strictEqual(blob.meta.src, raw);
+    });
+  });
+
   it('can upload an external resource', async () => {
     const handler = new MediaHandler({
       ...DEFAULT_OPTS,

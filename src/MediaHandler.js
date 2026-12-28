@@ -42,6 +42,22 @@ const fetchDefaultContext = context({
 });
 
 /**
+ * Encode raw characters in source URIs before writing HTTP storage metadata.
+ * Preserve existing escapes, relative paths, and the original media resource.
+ * @param {BlobMeta} meta The resource metadata.
+ * @returns {BlobMeta} Metadata safe to send to storage.
+ */
+function storageMetadata(meta) {
+  if (typeof meta.src !== 'string') {
+    return meta;
+  }
+  return {
+    ...meta,
+    src: meta.src.replace(/[^\x21-\x7e]+/gu, encodeURIComponent),
+  };
+}
+
+/**
  * Helper class for uploading images to s3 media bus, based on their content checksum (sha1).
  */
 export default class MediaHandler {
@@ -494,7 +510,7 @@ export default class MediaHandler {
     log.debug(`[${c}] COPY ${blob.storageUri}`);
     try {
       await this._storageBucket.putMeta(blob.storageKey, {
-        ...blob.meta,
+        ...storageMetadata(blob.meta),
         contentType: blob.contentType,
       });
       log.info(`[${c}] Metadata updated for: ${blob.storageUri}`);
@@ -683,12 +699,13 @@ export default class MediaHandler {
 
     const t0 = Date.now();
     try {
+      const metadata = storageMetadata(blob.meta);
       if (blob.data) {
         await this._storageBucket.put(
           blob.storageKey,
           blob.data,
           blob.contentType,
-          blob.meta,
+          metadata,
           false,
         );
       } else {
@@ -696,7 +713,7 @@ export default class MediaHandler {
           blob.storageKey,
           blob.stream,
           blob.contentType,
-          blob.meta,
+          metadata,
         );
       }
     } catch (e) {
